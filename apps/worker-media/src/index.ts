@@ -1,4 +1,4 @@
-import sharp from 'sharp';
+import sharp, { type OverlayOptions } from 'sharp';
 import {
   PREVIEW_MAX_EDGE_PX,
   computeProjectSheetLayout,
@@ -177,7 +177,7 @@ export async function composeProjectSheet(
   const canvasW = Math.round(layout.paperWidthMm * scale);
   const canvasH = Math.round(layout.paperHeightMm * scale);
 
-  const composites: sharp.OverlayOptions[] = [];
+  const composites: OverlayOptions[] = [];
   const guideShapes: string[] = [];
 
   if (opts.headerStrip && opts.headerStrip.trim()) {

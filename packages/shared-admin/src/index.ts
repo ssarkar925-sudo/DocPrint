@@ -50,7 +50,7 @@ export const CreateAiProposalSchema = z.object({
   itemId: z.string().uuid().optional(),
   category: AiProposalCategorySchema,
   summary: z.string().min(1).max(240),
-  diffJson: z.record(z.unknown()),
+  diffJson: z.record(z.string(), z.unknown()),
   confidence: z.number().min(0).max(1),
   estimatedCostUsd: z.number().min(0).max(50).default(0),
   providerModel: z.string().max(80).optional(),
@@ -74,7 +74,7 @@ export const AiProposalStatusSchema = z.enum([
 export const AiProposalDecisionSchema = z.object({
   decision: z.enum(['approved', 'edited', 'rejected']),
   diffSha256: z.string().regex(/^[a-f0-9]{64}$/),
-  editedDiffJson: z.record(z.unknown()).optional(),
+  editedDiffJson: z.record(z.string(), z.unknown()).optional(),
   rejectionReason: z.string().max(240).optional(),
 });
 

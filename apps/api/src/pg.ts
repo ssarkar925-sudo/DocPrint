@@ -1,5 +1,5 @@
 import pg from 'pg';
-import PgBoss from 'pg-boss';
+import { PgBoss } from 'pg-boss';
 
 export function createPgPool(connectionString: string): pg.Pool {
   return new pg.Pool({ connectionString, max: 10 });
@@ -28,10 +28,7 @@ export async function withTenantTx<T>(
 
 // Lean v1 queue engine: pg-boss inside the same Postgres 16 instance (no Redis needed for shops 1-500).
 export async function startQueue(connectionString: string): Promise<PgBoss> {
-  const boss = new PgBoss({
-    connectionString,
-    deleteAfterDays: 1, // Keep WAL/table size lean
-  });
+  const boss = new PgBoss({ connectionString });
   await boss.start();
   return boss;
 }
