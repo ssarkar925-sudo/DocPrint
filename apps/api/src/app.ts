@@ -408,7 +408,16 @@ export async function buildPublicApp(cfg: AppConfig, deps: AppDeps = {}): Promis
     const parsed = SubmitJobRequestSchema.safeParse(req.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: 'INVALID_SUBMIT_PAYLOAD' });
 
-    const estimate = computePrintEstimateInr(parsed.data);
+    // Server-authoritative CV tier pricing (never trust client-supplied price)
+    const cvSpec = parsed.data.cvTemplateId
+      ? CV_TEMPLATES.find((t) => t.id === parsed.data.cvTemplateId)
+      : undefined;
+    const estimate = cvSpec
+      ? cvSpec.priceInr * parsed.data.copies +
+        (parsed.data.laminationA4 ? 30 : 0) +
+        (parsed.data.spiralBinding ? 40 : 0) +
+        (parsed.data.digitalUnlock ? 20 : 0)
+      : computePrintEstimateInr(parsed.data);
     await deps.jobs.setJobEstimate(job.id, estimate);
     try {
       const updated = await deps.jobs.transitionJob(job.id, 'submitted');

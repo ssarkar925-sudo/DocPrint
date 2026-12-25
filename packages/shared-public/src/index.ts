@@ -364,6 +364,7 @@ export const SubmitJobRequestSchema = z.object({
   laminationA4: z.boolean().default(false),
   spiralBinding: z.boolean().default(false),
   digitalUnlock: z.boolean().default(false),
+  cvTemplateId: z.string().regex(/^tpl_S[1-8]_P(0[1-9]|1[0-5])$/).optional(),
   customerNote: z.string().max(240).optional(),
 });
 export type SubmitJobRequest = z.infer<typeof SubmitJobRequestSchema>;

@@ -12,7 +12,14 @@ import {
 interface CvStudioProps {
   apiBase: string;
   locale: Locale;
-  onPreviewReady: (blob: Blob, queueCode: string, jobId: string, token: string, priceInr: number) => void;
+  onPreviewReady: (
+    blob: Blob,
+    queueCode: string,
+    jobId: string,
+    token: string,
+    priceInr: number,
+    templateId: string,
+  ) => void;
 }
 
 export function CvStudio({ apiBase, locale, onPreviewReady }: CvStudioProps) {
@@ -78,7 +85,7 @@ export function CvStudio({ apiBase, locale, onPreviewReady }: CvStudioProps) {
         headers: { Authorization: `Bearer ${created.jobToken}` },
       });
       if (!imgRes.ok) throw new Error('Could not fetch watermarked preview.');
-      onPreviewReady(await imgRes.blob(), created.queueCode, created.jobId, created.jobToken, meta.priceInr);
+      onPreviewReady(await imgRes.blob(), created.queueCode, created.jobId, created.jobToken, meta.priceInr, templateId);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Preview failed.');
     } finally {

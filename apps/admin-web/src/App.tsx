@@ -593,7 +593,7 @@ export function App() {
                 Owner UPI Settings
               </h2>
               <input type="text" required placeholder="shop@okaxis" aria-label="UPI VPA" value={upiVpa} onChange={(e) => setUpiVpa(e.target.value)} className="min-h-9 rounded border border-[var(--color-control-border)] px-2 text-xs" />
-              <input type="text" placeholder="Merchant Code (optional, enables mobile Intent)" aria-label="Merchant Code" value={upiMc} onChange={(e) => setUpiMc(e.target.value)} className="min-h-9 rounded border border-[var(--color-control-border)] px-2 text-xs" />
+              <input type="text" placeholder="Merchant Code (optional)" aria-label="Merchant Code" value={upiMc} onChange={(e) => setUpiMc(e.target.value)} className="min-h-9 rounded border border-[var(--color-control-border)] px-2 text-xs" />
               <button type="submit" className="min-h-9 rounded bg-[var(--color-primary)] px-3 text-xs font-bold text-white">Save UPI (Audit Logged)</button>
               <button type="button" onClick={() => void loadAuditLogs()} className="min-h-9 rounded border border-[var(--color-control-border)] px-3 text-xs font-semibold">Load Audit Logs</button>
               {auditLogs.length > 0 && (

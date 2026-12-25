@@ -453,6 +453,15 @@ test('P3 CV Studio: 120 templates, Bengali -> weasyprint, watermarked preview & 
     assert.equal(img.statusCode, 200);
     assert.equal(img.headers['content-type'], 'image/webp');
     assert.equal((await pub.inject({ method: 'GET', url: `/v1/customer/jobs/${jobId}/clean` })).statusCode, 403);
+
+    const sub = await pub.inject({
+      method: 'POST',
+      url: `/v1/customer/jobs/${jobId}/submit`,
+      headers: auth,
+      payload: { cvTemplateId: 'tpl_S1_P01', copies: 1 },
+    });
+    assert.equal(sub.statusCode, 200);
+    assert.equal(sub.json().estimatedTotalInr, 29);
   } finally {
     await pub.close();
   }

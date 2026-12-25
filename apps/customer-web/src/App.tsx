@@ -128,6 +128,7 @@ export function App() {
   const [previewBlob, setPreviewBlob] = useState<Blob | null>(null);
   const [jobState, setJobState] = useState<{ jobId: string; queueCode: string; token: string } | null>(null);
   const [cvPriceInr, setCvPriceInr] = useState(29);
+  const [cvTemplateId, setCvTemplateId] = useState<string | undefined>(undefined);
   const [submitted, setSubmitted] = useState(false);
   const [helpPinged, setHelpPinged] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -479,10 +480,11 @@ export function App() {
               <CvStudio
                 apiBase={API_BASE}
                 locale={locale}
-                onPreviewReady={(blob, queueCode, jobId, token, priceInr) => {
+                onPreviewReady={(blob, queueCode, jobId, token, priceInr, templateId) => {
                   setSubmitted(false);
                   setErrorMsg('');
                   setCvPriceInr(priceInr);
+                  setCvTemplateId(templateId);
                   setPreviewBlob(blob);
                   setJobState({ jobId, queueCode, token });
                   setStatusMsg(`CV preview ready · Token ${queueCode} (₹${priceInr} print at counter)`);
@@ -510,11 +512,12 @@ export function App() {
                       const res = await fetch(`${API_BASE}/v1/customer/jobs/${jobState.jobId}/submit`, {
                         method: 'POST',
                         headers: { Authorization: `Bearer ${jobState.token}`, 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ bwPages: 0, colorPages: 1, copies: 1, digitalUnlock: false }),
+                        body: JSON.stringify({ cvTemplateId, copies: 1, digitalUnlock: false }),
                       });
                       if (!res.ok) throw new Error('Submit failed.');
+                      const data = (await res.json()) as { estimatedTotalInr: number };
                       setSubmitted(true);
-                      setStatusMsg(`Submitted! Show Token ${jobState.queueCode} at counter (₹${cvPriceInr}).`);
+                      setStatusMsg(`Submitted! Show Token ${jobState.queueCode} at counter (₹${data.estimatedTotalInr}).`);
                     } catch (e) {
                       setErrorMsg(e instanceof Error ? e.message : 'Submit failed.');
                     } finally {
