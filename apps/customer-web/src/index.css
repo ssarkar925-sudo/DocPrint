@@ -1,0 +1,36 @@
+@import "tailwindcss";
+
+:root {
+  --color-primary: #1E3A5F;
+  --color-secondary: #2563EB;
+  --color-accent: #16A34A;
+  --color-background: #F8FAFC;
+  --color-foreground: #0F172A;
+  --color-card: #FFFFFF;
+  --color-muted: #E9EEF5;
+  --color-muted-foreground: #475569;
+  --color-destructive: #DC2626;
+  --color-border: #CBD5E1;
+  --color-control-border: #64748B;
+  --color-ring: #1E3A5F;
+}
+
+body {
+  margin: 0;
+  background-color: var(--color-background);
+  color: var(--color-foreground);
+  font-family: 'Plus Jakarta Sans', 'Noto Sans', 'Noto Sans Devanagari', 'Noto Sans Bengali', sans-serif;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+@media print {
+  body {
+    display: none !important;
+  }
+}

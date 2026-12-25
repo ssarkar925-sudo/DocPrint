@@ -1,0 +1,24 @@
+{
+  "name": "docprint-v2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "DocPrint Studio v2 — lean greenfield dual-portal monorepo (P0 foundation)",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm -w @docprint/shared-public run build && npm -w @docprint/shared-admin run build && npm -w @docprint/worker-media run build && npm -w @docprint/api run build && npm -w @docprint/customer-web run build && npm -w @docprint/admin-web run build",
+    "build:customer": "npm -w @docprint/shared-public run build && npm -w @docprint/customer-web run build",
+    "build:admin": "npm -w @docprint/shared-public run build && npm -w @docprint/shared-admin run build && npm -w @docprint/admin-web run build",
+    "typecheck": "npm -w @docprint/shared-public run typecheck && npm -w @docprint/shared-admin run typecheck && npm -w @docprint/worker-media run typecheck && npm -w @docprint/api run typecheck && npm -w @docprint/customer-web run typecheck && npm -w @docprint/admin-web run typecheck",
+    "test": "npm -w @docprint/shared-public run test && npm -w @docprint/worker-media run test && npm -w @docprint/api run test",
+    "check:leaks": "node scripts/check-customer-leak.mjs",
+    "dev:local": "node scripts/dev-local.mjs",
+    "ci": "npm run build && npm run typecheck && npm run check:leaks && npm run test"
+  }
+}

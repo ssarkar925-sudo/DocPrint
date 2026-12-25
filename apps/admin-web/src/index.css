@@ -1,0 +1,34 @@
+@import "tailwindcss";
+
+:root {
+  --color-primary: #1E40AF;
+  --color-secondary: #3B82F6;
+  --color-accent: #D97706;
+  --color-background: #F8FAFC;
+  --color-foreground: #1E3A8A;
+  --color-card: #FFFFFF;
+  --color-muted: #E9EEF6;
+  --color-muted-foreground: #475569;
+  --color-destructive: #DC2626;
+  --color-border: #DBEAFE;
+  --color-control-border: #64748B;
+  --color-ring: #1E40AF;
+  --header-height: 64px;
+  scroll-padding-top: var(--header-height);
+}
+
+body {
+  margin: 0;
+  background-color: var(--color-background);
+  color: var(--color-foreground);
+  font-family: 'Fira Sans', 'Noto Sans Devanagari', 'Noto Sans Bengali', sans-serif;
+  line-height: 1.5;
+}
+
+.font-mono-metric {
+  font-family: 'Fira Code', monospace;
+}
+
+button {
+  cursor: pointer;
+}

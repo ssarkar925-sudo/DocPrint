@@ -1,0 +1,61 @@
+# Lean v1 Stack (NO Redis, NO Playwright runtime container)
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: docprint
+      POSTGRES_USER: docprint_app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    networks:
+      - internal_net
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://docprint_app:${POSTGRES_PASSWORD:-change_me_local}@postgres:5432/docprint
+      CUSTOMER_ORIGIN: ${CUSTOMER_ORIGIN:-http://localhost:5173}
+      ADMIN_ORIGIN: ${ADMIN_ORIGIN:-http://localhost:5174}
+      API_PORT: 4000
+      INTERNAL_PORT: 4001
+      INTERNAL_HMAC_SECRET: ${INTERNAL_HMAC_SECRET:-dev-only-change-before-prod-secret}
+      AUDIT_LOG_REGION: ap-south-1
+      AUDIT_LOG_RETENTION_DAYS: 180
+    depends_on:
+      - postgres
+    ports:
+      - "4000:4000"
+    networks:
+      - public_net
+      - internal_net
+
+  # Hardened sandboxed media/doc worker (patched Poppler + WeasyPrint + Noto EN/HI/BN, NO Ghostscript)
+  worker-media:
+    build:
+      context: .
+      dockerfile: apps/worker-media/Dockerfile
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 1536m
+    cpus: 1.5
+    networks:
+      - internal_net
+
+volumes:
+  pgdata:
+
+networks:
+  public_net:
+  internal_net:
+    internal: true

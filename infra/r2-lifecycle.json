@@ -1,0 +1,40 @@
+{
+  "rules": [
+    {
+      "id": "expire-originals-1d-backstop",
+      "enabled": true,
+      "conditions": { "prefix": "originals/" },
+      "deleteObjectsTransition": { "condition": { "type": "Age", "maxAge": 86400 } }
+    },
+    {
+      "id": "expire-previews-1d-backstop",
+      "enabled": true,
+      "conditions": { "prefix": "previews/" },
+      "deleteObjectsTransition": { "condition": { "type": "Age", "maxAge": 86400 } }
+    },
+    {
+      "id": "expire-derived-1d-backstop",
+      "enabled": true,
+      "conditions": { "prefix": "derived/" },
+      "deleteObjectsTransition": { "condition": { "type": "Age", "maxAge": 86400 } }
+    },
+    {
+      "id": "expire-masters-1d-backstop",
+      "enabled": true,
+      "conditions": { "prefix": "masters/" },
+      "deleteObjectsTransition": { "condition": { "type": "Age", "maxAge": 86400 } }
+    },
+    {
+      "id": "expire-exports-1d-backstop",
+      "enabled": true,
+      "conditions": { "prefix": "exports/" },
+      "deleteObjectsTransition": { "condition": { "type": "Age", "maxAge": 86400 } }
+    },
+    {
+      "id": "expire-temp-1d-backstop",
+      "enabled": true,
+      "conditions": { "prefix": "temp/" },
+      "deleteObjectsTransition": { "condition": { "type": "Age", "maxAge": 86400 } }
+    }
+  ]
+}
