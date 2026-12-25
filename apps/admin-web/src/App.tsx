@@ -11,7 +11,15 @@ interface AdminJobRow {
   status: string;
   paymentStatus: string;
   estimatedTotalInr: number;
+  masterArtifactId: string | null;
   wipedAt: string | null;
+}
+
+interface AuditLogRow {
+  id: number;
+  action: string;
+  actorType: string;
+  createdAt: string;
 }
 
 interface ProposalRow {
@@ -48,6 +56,10 @@ export function App() {
   const [jobs, setJobs] = useState<AdminJobRow[]>([]);
   const [proposals, setProposals] = useState<ProposalRow[]>([]);
   const [ops, setOps] = useState<OpsDailyRow | null>(null);
+  const [upiVpa, setUpiVpa] = useState('');
+  const [upiMc, setUpiMc] = useState('');
+  const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
+  const [actionInfo, setActionInfo] = useState('');
   const [actionError, setActionError] = useState('');
   const [syncNote, setSyncNote] = useState('Sign in to connect');
 
@@ -179,6 +191,88 @@ export function App() {
     } catch {
       setActionError('API unreachable.');
     }
+  }
+
+  async function issueGrant(job: AdminJobRow, mode: 'print_only' | 'download_once') {
+    if (!job.masterArtifactId) {
+      setActionError('No rendered master artifact for this job yet.');
+      return;
+    }
+    setActionError('');
+    setActionInfo('');
+    const res = await fetch(`${API_BASE}/v1/admin/jobs/${job.id}/grants`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ artifactId: job.masterArtifactId, mode }),
+    }).catch(() => null);
+    if (!res?.ok) {
+      setActionError(`Grant failed (${res?.status ?? 'net'}).`);
+      return;
+    }
+    const data = (await res.json()) as { mode: string; downloadToken?: string };
+    setActionInfo(
+      data.downloadToken
+        ? `1-time download token for ${job.queueCode} (5m TTL): ${data.downloadToken}`
+        : `Print-only grant issued for ${job.queueCode}.`,
+    );
+  }
+
+  async function markPaid(job: AdminJobRow, method: 'upi' | 'cash') {
+    const amount = job.estimatedTotalInr > 0 ? job.estimatedTotalInr : 10;
+    const res = await fetch(`${API_BASE}/v1/admin/jobs/${job.id}/payments`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ splits: [{ method, amountInr: amount }] }),
+    }).catch(() => null);
+    if (!res?.ok) {
+      setActionError(`Payment update failed (${res?.status ?? 'net'}).`);
+      return;
+    }
+    setActionInfo(`Recorded ₹${amount} (${method.toUpperCase()}) for ${job.queueCode}.`);
+    void refresh();
+  }
+
+  async function renderReceipt(job: AdminJobRow, width: 58 | 80) {
+    const res = await fetch(`${API_BASE}/v1/admin/jobs/${job.id}/receipt?width=${width}`, {
+      credentials: 'include',
+    }).catch(() => null);
+    if (!res?.ok) {
+      setActionError(`Receipt failed (${res?.status ?? 'net'}).`);
+      return;
+    }
+    const data = (await res.json()) as { widthPx: number; heightPx: number; bytesPerRow: number };
+    setActionInfo(`${width}mm GS v 0 receipt ready for ${job.queueCode} (${data.widthPx}×${data.heightPx}px, ${data.bytesPerRow} B/row).`);
+  }
+
+  async function saveUpi(e: React.FormEvent) {
+    e.preventDefault();
+    setActionError('');
+    setActionInfo('');
+    const res = await fetch(`${API_BASE}/v1/admin/shop/upi`, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ upiId: upiVpa, merchantCode: upiMc || null }),
+    }).catch(() => null);
+    if (!res?.ok) {
+      const b = (await res?.json().catch(() => ({}))) as { error?: string };
+      setActionError(b?.error ?? 'Could not save UPI VPA.');
+      return;
+    }
+    setActionInfo('Shop UPI updated & logged in immutable audit trail.');
+  }
+
+  async function loadAuditLogs() {
+    setActionError('');
+    const res = await fetch(`${API_BASE}/v1/admin/audit-logs`, { credentials: 'include' }).catch(() => null);
+    if (!res?.ok) {
+      setActionError(`Audit logs require owner role (${res?.status ?? 'net'}).`);
+      return;
+    }
+    const data = (await res.json()) as { logs: AuditLogRow[] };
+    setAuditLogs(data.logs);
   }
 
   async function wipe(jobId: string) {
@@ -326,6 +420,15 @@ export function App() {
         </div>
       )}
 
+      {actionInfo && (
+        <div
+          role="status"
+          className="font-mono-metric border-b border-[var(--color-control-border)] bg-[var(--color-muted)] px-4 py-2 text-xs font-semibold text-[var(--color-primary)] md:px-6 lg:px-8"
+        >
+          {actionInfo}
+        </div>
+      )}
+
       <main className="mx-auto grid max-w-7xl gap-4 px-4 py-6 md:grid-cols-3 md:px-6 lg:px-8">
         <section className="rounded-lg border border-[var(--color-control-border)] bg-[var(--color-card)] p-4 md:col-span-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -341,15 +444,16 @@ export function App() {
                   <th className="py-2 pr-3">Token</th>
                   <th className="py-2 pr-3">Kind</th>
                   <th className="py-2 pr-3">Status</th>
+                  <th className="py-2 pr-3">Pay</th>
                   <th className="py-2 pr-3">Total</th>
-                  <th className="py-2">Action</th>
+                  <th className="py-2">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {jobs.length === 0 ? (
                   <tr className="border-b border-[var(--color-border)]">
                     <td className="font-mono-metric py-2 pr-3 font-semibold">#000</td>
-                    <td colSpan={4} className="py-2 text-[var(--color-muted-foreground)]">
+                    <td colSpan={5} className="py-2 text-[var(--color-muted-foreground)]">
                       No active jobs in queue.
                     </td>
                   </tr>
@@ -359,16 +463,18 @@ export function App() {
                       <td className="font-mono-metric py-2 pr-3 font-semibold">{j.queueCode}</td>
                       <td className="py-2 pr-3">{j.kind}</td>
                       <td className="py-2 pr-3">{j.status}</td>
+                      <td className="py-2 pr-3 text-xs">{j.paymentStatus}</td>
                       <td className="font-mono-metric py-2 pr-3">₹{j.estimatedTotalInr}</td>
                       <td className="py-2">
                         {!j.wipedAt && (
-                          <button
-                            type="button"
-                            onClick={() => void wipe(j.id)}
-                            className="rounded border border-[var(--color-destructive)] px-2 py-1 text-xs font-semibold text-[var(--color-destructive)]"
-                          >
-                            Wipe
-                          </button>
+                          <div className="flex flex-wrap gap-1">
+                            <button type="button" onClick={() => void markPaid(j, 'upi')} className="rounded border border-[var(--color-control-border)] px-2 py-0.5 text-xs font-semibold">UPI</button>
+                            <button type="button" onClick={() => void markPaid(j, 'cash')} className="rounded border border-[var(--color-control-border)] px-2 py-0.5 text-xs font-semibold">Cash</button>
+                            <button type="button" onClick={() => void issueGrant(j, 'print_only')} className="rounded bg-[var(--color-primary)] px-2 py-0.5 text-xs font-semibold text-white">Print</button>
+                            <button type="button" onClick={() => void issueGrant(j, 'download_once')} className="rounded bg-[var(--color-secondary)] px-2 py-0.5 text-xs font-bold text-black">1× PDF</button>
+                            <button type="button" onClick={() => void renderReceipt(j, 58)} className="rounded border border-[var(--color-control-border)] px-2 py-0.5 text-xs">58mm</button>
+                            <button type="button" onClick={() => void wipe(j.id)} className="rounded border border-[var(--color-destructive)] px-2 py-0.5 text-xs font-semibold text-[var(--color-destructive)]">Wipe</button>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -469,7 +575,7 @@ export function App() {
             <h2 className="text-sm font-bold uppercase tracking-wide text-[var(--color-primary)]">
               Forbidden Autonomous Actions
             </h2>
-            <div className="mt-2 flex flex-wrap gap-1.5">
+              <div className="mt-2 flex flex-wrap gap-1.5">
               {AI_FORBIDDEN_ACTIONS.map((act) => (
                 <span
                   key={act}
@@ -480,6 +586,25 @@ export function App() {
               ))}
             </div>
           </div>
+
+          {role === 'owner' && (
+            <form onSubmit={(e) => void saveUpi(e)} className="flex flex-col gap-2 rounded-lg border border-[var(--color-control-border)] bg-[var(--color-card)] p-4">
+              <h2 className="text-sm font-bold uppercase tracking-wide text-[var(--color-primary)]">
+                Owner UPI Settings
+              </h2>
+              <input type="text" required placeholder="shop@okaxis" aria-label="UPI VPA" value={upiVpa} onChange={(e) => setUpiVpa(e.target.value)} className="min-h-9 rounded border border-[var(--color-control-border)] px-2 text-xs" />
+              <input type="text" placeholder="Merchant Code (optional, enables mobile Intent)" aria-label="Merchant Code" value={upiMc} onChange={(e) => setUpiMc(e.target.value)} className="min-h-9 rounded border border-[var(--color-control-border)] px-2 text-xs" />
+              <button type="submit" className="min-h-9 rounded bg-[var(--color-primary)] px-3 text-xs font-bold text-white">Save UPI (Audit Logged)</button>
+              <button type="button" onClick={() => void loadAuditLogs()} className="min-h-9 rounded border border-[var(--color-control-border)] px-3 text-xs font-semibold">Load Audit Logs</button>
+              {auditLogs.length > 0 && (
+                <ul className="max-h-36 overflow-y-auto border-t border-[var(--color-border)] pt-2 text-[11px] font-mono-metric">
+                  {auditLogs.slice(0, 12).map((l) => (
+                    <li key={l.id}>{l.action} · {l.actorType}</li>
+                  ))}
+                </ul>
+              )}
+            </form>
+          )}
         </section>
       </main>
     </div>

@@ -625,18 +625,23 @@ export async function buildPublicApp(cfg: AppConfig, deps: AppDeps = {}): Promis
   app.get('/v1/admin/jobs', async (req) => {
     const sess = (req as { adminSession?: { shopId: string } }).adminSession!;
     const rows = await deps.jobs!.listShopJobs(sess.shopId);
-    return {
-      jobs: rows.map((j) => ({
-        id: j.id,
-        queueCode: j.queueCode,
-        kind: j.kind,
-        status: j.status,
-        paymentStatus: j.paymentStatus,
-        paymentSplits: j.paymentSplits,
-        estimatedTotalInr: j.estimatedTotalInr,
-        wipedAt: j.wipedAt,
-      })),
-    };
+    const jobs = await Promise.all(
+      rows.map(async (j) => {
+        const master = await deps.jobs!.getLatestArtifact(j.id, 'master');
+        return {
+          id: j.id,
+          queueCode: j.queueCode,
+          kind: j.kind,
+          status: j.status,
+          paymentStatus: j.paymentStatus,
+          paymentSplits: j.paymentSplits,
+          estimatedTotalInr: j.estimatedTotalInr,
+          masterArtifactId: master?.id ?? null,
+          wipedAt: j.wipedAt,
+        };
+      }),
+    );
+    return { jobs };
   });
 
   app.post('/v1/admin/jobs/:jobId/grants', async (req, reply) => {

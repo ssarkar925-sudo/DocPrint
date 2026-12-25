@@ -3,7 +3,6 @@ import {
   CONSENT_NOTICE,
   CONSENT_NOTICE_VERSION,
   EXAM_PRESETS,
-  UIDAI_PVC_WARNING,
   computePrintEstimateInr,
   type JobKind,
   type Locale,
@@ -11,6 +10,7 @@ import {
   type SchoolProjectMode,
 } from '@docprint/shared-public';
 import { CvStudio } from './CvStudio';
+import { QuickFlows } from './QuickFlows';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? 'http://localhost:4000';
 
@@ -531,23 +531,69 @@ export function App() {
             </>
           )}
 
-          {(selectedKind === 'plain_pdf' || selectedKind === 'passport' || selectedKind === 'collage') && (
-            <p
-              role="note"
-              className="rounded-lg border border-[var(--color-control-border)] bg-[var(--color-card)] p-4 text-xs text-[var(--color-muted-foreground)]"
-            >
-              This self-service flow is queued next — ask the counter operator for instant assistance or try{' '}
-              <strong>School Project Photo</strong> / <strong>CV / Bio-Data</strong> now.
-            </p>
-          )}
-
-          {selectedKind === 'enhanced_doc' && (
-            <p
-              role="note"
-              className="rounded-lg border border-[var(--color-destructive)] bg-white p-3 text-xs text-[var(--color-destructive)]"
-            >
-              {UIDAI_PVC_WARNING}
-            </p>
+          {(selectedKind === 'plain_pdf' ||
+            selectedKind === 'passport' ||
+            selectedKind === 'collage' ||
+            selectedKind === 'enhanced_doc') && (
+            <>
+              <QuickFlows
+                apiBase={API_BASE}
+                locale={locale}
+                kind={selectedKind}
+                onPreviewReady={(blob, queueCode, jobId, token, priceInr) => {
+                  setSubmitted(false);
+                  setErrorMsg('');
+                  setCvPriceInr(priceInr);
+                  setPreviewBlob(blob);
+                  setJobState({ jobId, queueCode, token });
+                  setStatusMsg(`Preview ready · Token ${queueCode} (Est. ₹${priceInr})`);
+                }}
+                onSubmitted={(queueCode, priceInr) => {
+                  setSubmitted(true);
+                  setStatusMsg(`Submitted! Show Token ${queueCode} at counter (Est. ₹${priceInr}).`);
+                }}
+              />
+              {errorMsg && (
+                <p role="alert" className="rounded-lg border border-[var(--color-destructive)] p-2 text-xs text-[var(--color-destructive)]">
+                  {errorMsg}
+                </p>
+              )}
+              {statusMsg && (
+                <p role="status" className="text-xs font-semibold text-[var(--color-primary)]">
+                  {statusMsg}
+                </p>
+              )}
+              {previewBlob && <ProtectedPreviewCanvas blob={previewBlob} />}
+              {jobState && previewBlob && (
+                <button
+                  type="button"
+                  disabled={busy || submitted}
+                  onClick={async () => {
+                    setBusy(true);
+                    setErrorMsg('');
+                    try {
+                      const res = await fetch(`${API_BASE}/v1/customer/jobs/${jobState.jobId}/submit`, {
+                        method: 'POST',
+                        headers: { Authorization: `Bearer ${jobState.token}`, 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ bwPages: selectedKind === 'enhanced_doc' ? 1 : 0, colorPages: selectedKind === 'enhanced_doc' ? 0 : 1, copies: 1 }),
+                      });
+                      if (!res.ok) throw new Error('Submit failed.');
+                      setSubmitted(true);
+                      setStatusMsg(`Submitted! Show Token ${jobState.queueCode} at counter (₹${cvPriceInr}).`);
+                    } catch (e) {
+                      setErrorMsg(e instanceof Error ? e.message : 'Submit failed.');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="min-h-12 w-full rounded-lg bg-[var(--color-accent)] px-4 text-sm font-bold text-black disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] focus-visible:ring-offset-2"
+                >
+                  {submitted
+                    ? `Sent to Counter · Token ${jobState.queueCode}`
+                    : `Send to Counter · Token ${jobState.queueCode} (₹${cvPriceInr})`}
+                </button>
+              )}
+            </>
           )}
 
           <p className="text-xs text-[var(--color-muted-foreground)]">
