@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
-export function sha256Hex(value: string): string {
-  return createHash('sha256').update(value, 'utf8').digest('hex');
+export function sha256Hex(value: string | Buffer): string {
+  return createHash('sha256').update(value).digest('hex');
 }
 
 export function generateJobToken(): { plaintext: string; hash: string } {
@@ -33,13 +33,19 @@ export function extractBearerToken(authHeader: string | undefined): string | nul
   return token.trim() || null;
 }
 
-export function extractHostCookie(cookieHeader: string | undefined, name = '__Host-dp_sess'): string | null {
+// RFC 6265bis: __Host- prefix requires Secure; use plain dp_sess ONLY on non-HTTPS local dev.
+export function getAdminCookieName(secure: boolean): string {
+  return secure ? '__Host-dp_sess' : 'dp_sess';
+}
+
+export function extractHostCookie(cookieHeader: string | undefined, name?: string): string | null {
   if (!cookieHeader) return null;
+  const targets = name ? [name] : ['__Host-dp_sess', 'dp_sess'];
   for (const part of cookieHeader.split(';')) {
     const idx = part.indexOf('=');
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
-    if (key === name) {
+    if (targets.includes(key)) {
       const value = part.slice(idx + 1).trim();
       return value ? decodeURIComponent(value) : null;
     }
@@ -62,8 +68,9 @@ export function verifyInternalHmac(
 }
 
 export function buildAdminSessionCookie(token: string, secure: boolean, maxAgeSec = 8 * 3600): string {
+  const cookieName = getAdminCookieName(secure);
   const parts = [
-    `__Host-dp_sess=${encodeURIComponent(token)}`,
+    `${cookieName}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
     'SameSite=Strict',

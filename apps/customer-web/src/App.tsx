@@ -41,6 +41,20 @@ const LAYOUT_OPTIONS: { id: ProjectLayoutPreset; label: string }[] = [
   { id: 'custom_8x10cm', label: '8x10 cm' },
 ];
 
+// Fast native base64 encoding via FileReader (avoids O(n^2) btoa string concat freeze on mobile)
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? '');
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Could not read file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 // Client-side deterrence canvas (hard protection is the server-side burned-in <=800px watermark).
 function ProtectedPreviewCanvas({ blob }: { blob: Blob }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -62,15 +76,22 @@ function ProtectedPreviewCanvas({ blob }: { blob: Blob }) {
 
   useEffect(() => {
     let cancelled = false;
-    createImageBitmap(blob).then((bmp) => {
-      if (cancelled || !canvasRef.current) return;
-      const canvas = canvasRef.current;
-      canvas.width = bmp.width;
-      canvas.height = bmp.height;
-      const ctx = canvas.getContext('2d');
-      ctx?.drawImage(bmp, 0, 0);
-      bmp.close();
-    });
+    createImageBitmap(blob)
+      .then((bmp) => {
+        if (cancelled || !canvasRef.current) {
+          bmp.close();
+          return;
+        }
+        const canvas = canvasRef.current;
+        canvas.width = bmp.width;
+        canvas.height = bmp.height;
+        const ctx = canvas.getContext('2d');
+        ctx?.drawImage(bmp, 0, 0);
+        bmp.close();
+      })
+      .catch(() => {
+        // Ignore corrupted/aborted preview bitmap decode
+      });
     return () => {
       cancelled = true;
     };
@@ -106,12 +127,35 @@ export function App() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewBlob, setPreviewBlob] = useState<Blob | null>(null);
   const [jobState, setJobState] = useState<{ jobId: string; queueCode: string; token: string } | null>(null);
+  const [cvPriceInr, setCvPriceInr] = useState(29);
+  const [submitted, setSubmitted] = useState(false);
+  const [helpPinged, setHelpPinged] = useState(false);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [lamination, setLamination] = useState(false);
   const [digitalUnlock, setDigitalUnlock] = useState(false);
   const notice = CONSENT_NOTICE[locale];
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  function resetDraft() {
+    setPreviewBlob(null);
+    setJobState(null);
+    setSubmitted(false);
+    setStatusMsg('');
+    setErrorMsg('');
+  }
+
+  function selectIntent(kind: JobKind) {
+    if (kind !== selectedKind) {
+      resetDraft();
+      setSelectedFile(null);
+    }
+    setSelectedKind(kind);
+  }
 
   const isColor = schoolMode === 'original_color' || schoolMode === 'enhanced_color';
   const estTotal = computePrintEstimateInr({
@@ -142,12 +186,20 @@ export function App() {
       const created = (await createdRes.json()) as { jobId: string; queueCode: string; jobToken: string };
       const auth = { Authorization: `Bearer ${created.jobToken}`, 'Content-Type': 'application/json' };
 
+      const contentType = selectedFile.type || 'image/jpeg';
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(contentType)) {
+        throw new Error('Please choose a JPEG, PNG, or WebP photo.');
+      }
+      if (selectedFile.size > 8 * 1024 * 1024) {
+        throw new Error('Photo must be under 8 MB for inline dev upload.');
+      }
+
       const presignRes = await fetch(`${API_BASE}/v1/customer/jobs/${created.jobId}/items/presign`, {
         method: 'POST',
         headers: auth,
         body: JSON.stringify({
           filename: selectedFile.name,
-          contentType: selectedFile.type || 'image/jpeg',
+          contentType,
           exactByteLength: selectedFile.size,
           kind: 'school_project',
         }),
@@ -155,13 +207,11 @@ export function App() {
       if (!presignRes.ok) throw new Error('Could not reserve upload slot.');
       const { itemId } = (await presignRes.json()) as { itemId: string };
 
-      const buf = new Uint8Array(await selectedFile.arrayBuffer());
-      let bin = '';
-      for (const byte of buf) bin += String.fromCharCode(byte);
+      const contentBase64 = await fileToBase64(selectedFile);
       const upRes = await fetch(`${API_BASE}/v1/customer/jobs/${created.jobId}/items/${itemId}/upload`, {
         method: 'POST',
         headers: auth,
-        body: JSON.stringify({ contentBase64: btoa(bin), contentType: selectedFile.type || 'image/jpeg' }),
+        body: JSON.stringify({ contentBase64, contentType }),
       });
       if (!upRes.ok) throw new Error('Upload failed.');
 
@@ -205,6 +255,7 @@ export function App() {
       });
       if (!res.ok) throw new Error('Submit failed.');
       const data = (await res.json()) as { queueCode: string; estimatedTotalInr: number };
+      setSubmitted(true);
       setStatusMsg(`Submitted! Show Token ${data.queueCode} at counter (₹${data.estimatedTotalInr}).`);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Submit failed.');
@@ -267,7 +318,7 @@ export function App() {
                 <button
                   key={item.kind}
                   type="button"
-                  onClick={() => setSelectedKind(item.kind)}
+                  onClick={() => selectIntent(item.kind)}
                   aria-pressed={selectedKind === item.kind}
                   className={`flex min-h-20 flex-col items-start justify-between rounded-xl border p-4 text-left transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] focus-visible:ring-offset-2 ${
                     selectedKind === item.kind
@@ -303,7 +354,10 @@ export function App() {
                   accept="image/jpeg,image/png,image/webp"
                   capture="environment"
                   className="sr-only"
-                  onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                  onChange={(e) => {
+                    resetDraft();
+                    setSelectedFile(e.target.files?.[0] ?? null);
+                  }}
                 />
               </label>
 
@@ -356,7 +410,8 @@ export function App() {
                   value={caption}
                   onChange={(e) => setCaption(e.target.value)}
                   placeholder="Caption (e.g. Fig 1: Water Cycle)"
-                  className="min-h-12 rounded-lg border border-[var(--color-control-border)] px-3 text-sm"
+                  aria-label="Caption below each photo"
+                  className="min-h-12 rounded-lg border border-[var(--color-control-border)] px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] focus-visible:ring-offset-2"
                 />
                 <input
                   type="text"
@@ -364,7 +419,8 @@ export function App() {
                   value={headerStrip}
                   onChange={(e) => setHeaderStrip(e.target.value)}
                   placeholder="Header (Title · Class · Roll)"
-                  className="min-h-12 rounded-lg border border-[var(--color-control-border)] px-3 text-sm"
+                  aria-label="Project sheet header strip"
+                  className="min-h-12 rounded-lg border border-[var(--color-control-border)] px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] focus-visible:ring-offset-2"
                 />
               </div>
 
@@ -406,11 +462,13 @@ export function App() {
               {jobState && previewBlob && (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || submitted}
                   onClick={handleSubmitOrder}
-                  className="min-h-12 w-full rounded-lg bg-[var(--color-accent)] px-4 text-sm font-bold text-black disabled:opacity-50"
+                  className="min-h-12 w-full rounded-lg bg-[var(--color-accent)] px-4 text-sm font-bold text-black disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] focus-visible:ring-offset-2"
                 >
-                  Send to Counter · Token {jobState.queueCode} (₹{estTotal})
+                  {submitted
+                    ? `Sent to Counter · Token ${jobState.queueCode}`
+                    : `Send to Counter · Token ${jobState.queueCode} (₹${estTotal})`}
                 </button>
               )}
             </section>
@@ -422,18 +480,65 @@ export function App() {
                 apiBase={API_BASE}
                 locale={locale}
                 onPreviewReady={(blob, queueCode, jobId, token, priceInr) => {
+                  setSubmitted(false);
+                  setErrorMsg('');
+                  setCvPriceInr(priceInr);
                   setPreviewBlob(blob);
                   setJobState({ jobId, queueCode, token });
                   setStatusMsg(`CV preview ready · Token ${queueCode} (₹${priceInr} print at counter)`);
                 }}
               />
+              {errorMsg && (
+                <p role="alert" className="rounded-lg border border-[var(--color-destructive)] p-2 text-xs text-[var(--color-destructive)]">
+                  {errorMsg}
+                </p>
+              )}
               {statusMsg && (
                 <p role="status" className="text-xs font-semibold text-[var(--color-primary)]">
                   {statusMsg}
                 </p>
               )}
               {previewBlob && <ProtectedPreviewCanvas blob={previewBlob} />}
+              {jobState && previewBlob && (
+                <button
+                  type="button"
+                  disabled={busy || submitted}
+                  onClick={async () => {
+                    setBusy(true);
+                    setErrorMsg('');
+                    try {
+                      const res = await fetch(`${API_BASE}/v1/customer/jobs/${jobState.jobId}/submit`, {
+                        method: 'POST',
+                        headers: { Authorization: `Bearer ${jobState.token}`, 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ bwPages: 0, colorPages: 1, copies: 1, digitalUnlock: false }),
+                      });
+                      if (!res.ok) throw new Error('Submit failed.');
+                      setSubmitted(true);
+                      setStatusMsg(`Submitted! Show Token ${jobState.queueCode} at counter (₹${cvPriceInr}).`);
+                    } catch (e) {
+                      setErrorMsg(e instanceof Error ? e.message : 'Submit failed.');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="min-h-12 w-full rounded-lg bg-[var(--color-accent)] px-4 text-sm font-bold text-black disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] focus-visible:ring-offset-2"
+                >
+                  {submitted
+                    ? `Sent to Counter · Token ${jobState.queueCode}`
+                    : `Send CV to Counter · Token ${jobState.queueCode} (₹${cvPriceInr})`}
+                </button>
+              )}
             </>
+          )}
+
+          {(selectedKind === 'plain_pdf' || selectedKind === 'passport' || selectedKind === 'collage') && (
+            <p
+              role="note"
+              className="rounded-lg border border-[var(--color-control-border)] bg-[var(--color-card)] p-4 text-xs text-[var(--color-muted-foreground)]"
+            >
+              This self-service flow is queued next — ask the counter operator for instant assistance or try{' '}
+              <strong>School Project Photo</strong> / <strong>CV / Bio-Data</strong> now.
+            </p>
           )}
 
           {selectedKind === 'enhanced_doc' && (
@@ -451,9 +556,10 @@ export function App() {
 
           <button
             type="button"
+            onClick={() => setHelpPinged(true)}
             className="mt-auto min-h-12 w-full rounded-lg border border-[var(--color-control-border)] bg-white px-4 text-sm font-semibold text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] focus-visible:ring-offset-2"
           >
-            Need help? Call Counter
+            {helpPinged ? 'Please show your phone at the counter — staff will help!' : 'Need help? Call Counter'}
           </button>
         </>
       )}

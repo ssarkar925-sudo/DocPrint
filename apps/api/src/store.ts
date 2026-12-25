@@ -256,6 +256,7 @@ export interface JobStore {
     consentNoticeVersion: string;
   }): Promise<{ job: JobRecord; jobToken: string }>;
   getJobAuthorized(jobId: string, jobToken: string): Promise<JobRecord | null>;
+  getJobById(shopId: string, jobId: string): Promise<JobRecord | null>;
   listShopJobs(shopId: string): Promise<JobRecord[]>;
   transitionJob(jobId: string, next: JobStatus): Promise<JobRecord>;
   setJobEstimate(jobId: string, totalInr: number): Promise<void>;
@@ -267,6 +268,7 @@ export interface JobStore {
   }): Promise<JobItemRecord>;
   getItem(jobId: string, itemId: string): Promise<JobItemRecord | null>;
   registerArtifact(input: Omit<ArtifactRecord, 'id' | 'deletedAt'>): Promise<ArtifactRecord>;
+  getArtifactById(artifactId: string): Promise<ArtifactRecord | null>;
   getLatestArtifact(jobId: string, variant: ArtifactRecord['variant']): Promise<ArtifactRecord | null>;
   issueExportGrant(input: {
     shopId: string;
@@ -416,6 +418,12 @@ export class MemoryJobStore implements JobStore {
     return job;
   }
 
+  async getJobById(shopId: string, jobId: string): Promise<JobRecord | null> {
+    const job = this.jobs.get(jobId);
+    if (!job || job.shopId !== shopId) return null;
+    return job;
+  }
+
   async listShopJobs(shopId: string): Promise<JobRecord[]> {
     return [...this.jobs.values()]
       .filter((j) => j.shopId === shopId)
@@ -465,6 +473,12 @@ export class MemoryJobStore implements JobStore {
     const rec: ArtifactRecord = { ...input, id: randomUUID(), deletedAt: null };
     this.artifacts.set(rec.id, rec);
     return rec;
+  }
+
+  async getArtifactById(artifactId: string): Promise<ArtifactRecord | null> {
+    const art = this.artifacts.get(artifactId);
+    if (!art || art.deletedAt) return null;
+    return art;
   }
 
   async getLatestArtifact(jobId: string, variant: ArtifactRecord['variant']): Promise<ArtifactRecord | null> {

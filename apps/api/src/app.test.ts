@@ -594,3 +594,33 @@ test('Admin Auth: salted scrypt login, __Host- cookie, protected route & logout 
     await app.close();
   }
 });
+
+test('Dev HTTP cookie uses dp_sess (no invalid __Host- without Secure); query string does not bypass admin auth', async () => {
+  const devCfg = loadConfig({ ...process.env, COOKIE_SECURE: 'false' });
+  const hash = await hashPassword('LocalDevPass#2026');
+  const jobs = new MemoryJobStore();
+  jobs.seedAdminUser({
+    id: 'owner-dev',
+    shopId: 'shop:pilot',
+    email: 'owner@pilot.local',
+    passwordHash: hash,
+    role: 'owner',
+    active: true,
+  });
+  const app = await buildPublicApp(devCfg, { jobs, objects: new MemoryObjectStore() });
+  try {
+    const login = await app.inject({
+      method: 'POST',
+      url: '/v1/admin/auth/login',
+      payload: { shopSlug: 'pilot', email: 'owner@pilot.local', password: 'LocalDevPass#2026' },
+    });
+    assert.equal(login.statusCode, 200);
+    assert.match(String(login.headers['set-cookie']), /^dp_sess=/);
+    assert.doesNotMatch(String(login.headers['set-cookie']), /__Host-/);
+
+    const bypass = await app.inject({ method: 'GET', url: '/v1/admin/jobs?foo=bar' });
+    assert.equal(bypass.statusCode, 401);
+  } finally {
+    await app.close();
+  }
+});

@@ -48,36 +48,46 @@ export function App() {
   const [jobs, setJobs] = useState<AdminJobRow[]>([]);
   const [proposals, setProposals] = useState<ProposalRow[]>([]);
   const [ops, setOps] = useState<OpsDailyRow | null>(null);
+  const [actionError, setActionError] = useState('');
   const [syncNote, setSyncNote] = useState('Sign in to connect');
 
   const refresh = useCallback(async () => {
     try {
+      // Check session status first to avoid 4x 401 console errors on unauthenticated mount
+      const stRes = await fetch(`${API_BASE}/v1/admin/session/status`, { credentials: 'include' });
+      if (!stRes.ok) {
+        setAuthenticated(false);
+        setSyncNote('API unavailable');
+        return;
+      }
+      const st = (await stRes.json()) as { authenticated: boolean; role: string | null };
+      if (!st.authenticated) {
+        setAuthenticated(false);
+        setRole(null);
+        setSyncNote('Sign in required');
+        return;
+      }
+      setAuthenticated(true);
+      setRole(st.role);
+
       const [sRes, jRes, pRes, oRes] = await Promise.all([
         fetch(`${API_BASE}/v1/admin/ai/settings`, { credentials: 'include' }),
         fetch(`${API_BASE}/v1/admin/jobs`, { credentials: 'include' }),
         fetch(`${API_BASE}/v1/admin/ai/proposals?status=pending`, { credentials: 'include' }),
         fetch(`${API_BASE}/v1/admin/ops/daily`, { credentials: 'include' }),
       ]);
-      if (sRes.status === 401) {
-        setAuthenticated(false);
-        setSyncNote('Sign in required');
-        return;
+      if (sRes.ok) {
+        const s = (await sRes.json()) as {
+          mode: AiMode;
+          paused: boolean;
+          dailySpentUsd: number;
+          dailyBudgetUsd: number;
+        };
+        setAiMode(s.mode);
+        setAiPaused(s.paused);
+        setSpentUsd(s.dailySpentUsd);
+        setBudgetUsd(s.dailyBudgetUsd);
       }
-      if (!sRes.ok) {
-        setSyncNote('API error');
-        return;
-      }
-      setAuthenticated(true);
-      const s = (await sRes.json()) as {
-        mode: AiMode;
-        paused: boolean;
-        dailySpentUsd: number;
-        dailyBudgetUsd: number;
-      };
-      setAiMode(s.mode);
-      setAiPaused(s.paused);
-      setSpentUsd(s.dailySpentUsd);
-      setBudgetUsd(s.dailyBudgetUsd);
       if (jRes.ok) {
         const jd = (await jRes.json()) as { jobs: AdminJobRow[] };
         setJobs(jd.jobs);
@@ -133,33 +143,59 @@ export function App() {
   }
 
   async function patchAi(patch: { mode?: AiMode; paused?: boolean }) {
-    if (patch.mode !== undefined) setAiMode(patch.mode);
-    if (patch.paused !== undefined) setAiPaused(patch.paused);
-    const res = await fetch(`${API_BASE}/v1/admin/ai/settings`, {
-      method: 'PATCH',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    }).catch(() => null);
-    if (res?.ok) void refresh();
+    setActionError('');
+    try {
+      const res = await fetch(`${API_BASE}/v1/admin/ai/settings`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        setActionError(errBody.error ?? `AI setting update failed (${res.status}).`);
+        return;
+      }
+      void refresh();
+    } catch {
+      setActionError('API unreachable.');
+    }
   }
 
   async function decide(p: ProposalRow, decision: 'approved' | 'rejected') {
-    const res = await fetch(`${API_BASE}/v1/admin/ai/proposals/${p.id}/decide`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision, diffSha256: p.diffSha256 }),
-    }).catch(() => null);
-    if (res?.ok) void refresh();
+    setActionError('');
+    try {
+      const res = await fetch(`${API_BASE}/v1/admin/ai/proposals/${p.id}/decide`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision, diffSha256: p.diffSha256 }),
+      });
+      if (!res.ok) {
+        setActionError(`Could not ${decision} proposal (${res.status}).`);
+        return;
+      }
+      void refresh();
+    } catch {
+      setActionError('API unreachable.');
+    }
   }
 
   async function wipe(jobId: string) {
-    const res = await fetch(`${API_BASE}/v1/admin/jobs/${jobId}/wipe`, {
-      method: 'POST',
-      credentials: 'include',
-    }).catch(() => null);
-    if (res?.ok) void refresh();
+    setActionError('');
+    try {
+      const res = await fetch(`${API_BASE}/v1/admin/jobs/${jobId}/wipe`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        setActionError(`Wipe failed (${res.status}).`);
+        return;
+      }
+      void refresh();
+    } catch {
+      setActionError('API unreachable.');
+    }
   }
 
   const pct = budgetUsd > 0 ? Math.min(100, Math.round((spentUsd / budgetUsd) * 100)) : 100;
@@ -175,7 +211,7 @@ export function App() {
             DocPrint Admin Login
           </h1>
           <p className="text-xs text-[var(--color-muted-foreground)]">
-            Host-only session cookie (`__Host-dp_sess`) · {syncNote}
+            Session cookie auth · {syncNote}
           </p>
           <input
             type="text"
@@ -278,6 +314,15 @@ export function App() {
           className="border-b border-[var(--color-control-border)] bg-[var(--color-accent)] px-4 py-2 text-sm font-bold text-black md:px-6 lg:px-8"
         >
           AI kill switch active — zero Vision/LLM calls will be dispatched until resumed by owner.
+        </div>
+      )}
+
+      {actionError && (
+        <div
+          role="alert"
+          className="border-b border-[var(--color-destructive)] bg-white px-4 py-2 text-xs font-semibold text-[var(--color-destructive)] md:px-6 lg:px-8"
+        >
+          {actionError}
         </div>
       )}
 

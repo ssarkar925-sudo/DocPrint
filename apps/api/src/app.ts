@@ -168,7 +168,7 @@ export async function buildPublicApp(cfg: AppConfig, deps: AppDeps = {}): Promis
       widthPx: rendered.masterWidth,
       heightPx: rendered.masterHeight,
       byteSize: rendered.masterBuffer.byteLength,
-      sha256: sha256Hex(rendered.masterBuffer.toString('base64')),
+      sha256: sha256Hex(rendered.masterBuffer),
     });
     const previewArt = await deps.jobs.registerArtifact({
       jobId: job.id,
@@ -180,7 +180,7 @@ export async function buildPublicApp(cfg: AppConfig, deps: AppDeps = {}): Promis
       widthPx: rendered.previewWidth,
       heightPx: rendered.previewHeight,
       byteSize: rendered.previewBuffer.byteLength,
-      sha256: sha256Hex(rendered.previewBuffer.toString('base64')),
+      sha256: sha256Hex(rendered.previewBuffer),
     });
     if (job.status === 'draft') {
       await deps.jobs.transitionJob(job.id, 'uploading');
@@ -213,18 +213,25 @@ export async function buildPublicApp(cfg: AppConfig, deps: AppDeps = {}): Promis
       return reply.code(400).send({ error: 'INVALID_REQUEST', issues: parsed.error.issues });
     }
     if (!deps.jobs) return reply.code(503).send({ error: 'DATABASE_NOT_CONFIGURED' });
-    const { job, jobToken } = await deps.jobs.createJob({
-      shopSlug: parsed.data.shopSlug,
-      kind: parsed.data.kind,
-      consentNoticeVersion: parsed.data.consentNoticeVersion,
-    });
-    return reply.code(201).send({
-      jobId: job.id,
-      queueCode: job.queueCode,
-      status: job.status,
-      jobToken, // returned ONCE; never logged or stored in plaintext
-      expiresAt: job.expiresAt,
-    });
+    try {
+      const { job, jobToken } = await deps.jobs.createJob({
+        shopSlug: parsed.data.shopSlug,
+        kind: parsed.data.kind,
+        consentNoticeVersion: parsed.data.consentNoticeVersion,
+      });
+      return reply.code(201).send({
+        jobId: job.id,
+        queueCode: job.queueCode,
+        status: job.status,
+        jobToken, // returned ONCE; never logged or stored in plaintext
+        expiresAt: job.expiresAt,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'SHOP_NOT_FOUND') {
+        return reply.code(404).send({ error: 'SHOP_NOT_FOUND' });
+      }
+      throw err;
+    }
   });
 
   app.post<{ Params: { jobId: string } }>('/v1/customer/jobs/:jobId/items/presign', async (req, reply) => {
@@ -342,7 +349,7 @@ export async function buildPublicApp(cfg: AppConfig, deps: AppDeps = {}): Promis
         widthPx: sheet.width,
         heightPx: sheet.height,
         byteSize: sheet.buffer.byteLength,
-        sha256: sha256Hex(sheet.buffer.toString('base64')),
+        sha256: sha256Hex(sheet.buffer),
       });
       const previewArt = await deps.jobs.registerArtifact({
         jobId: job.id,
@@ -354,7 +361,7 @@ export async function buildPublicApp(cfg: AppConfig, deps: AppDeps = {}): Promis
         widthPx: preview.width,
         heightPx: preview.height,
         byteSize: preview.buffer.byteLength,
-        sha256: sha256Hex(preview.buffer.toString('base64')),
+        sha256: sha256Hex(preview.buffer),
       });
       await deps.jobs.transitionJob(job.id, 'ready_for_review');
       await deps.jobs.appendAudit({
@@ -432,12 +439,13 @@ export async function buildPublicApp(cfg: AppConfig, deps: AppDeps = {}): Promis
     if (!parsed.success) return reply.code(400).send({ error: 'INVALID_GRANT_TOKEN' });
     const grant = await deps.jobs.redeemDownloadOnce(parsed.data.downloadToken);
     if (!grant) return reply.code(410).send({ error: 'GRANT_EXPIRED_OR_CONSUMED' });
-    const art = await deps.jobs.getLatestArtifact(grant.jobId, 'master');
-    if (!art) return reply.code(404).send({ error: 'ARTIFACT_MISSING' });
+    const art = await deps.jobs.getArtifactById(grant.artifactId);
+    if (!art || art.jobId !== grant.jobId) return reply.code(404).send({ error: 'ARTIFACT_MISSING' });
     const body = await deps.objects.getObject(art.storageKey);
     if (!body) return reply.code(404).send({ error: 'OBJECT_MISSING' });
+    const ext = art.mimeType === 'application/pdf' ? 'pdf' : art.mimeType === 'image/png' ? 'png' : 'jpg';
     reply.header('Content-Type', art.mimeType);
-    reply.header('Content-Disposition', `attachment; filename="docprint-${grant.jobId.slice(0, 8)}.jpg"`);
+    reply.header('Content-Disposition', `attachment; filename="docprint-${grant.jobId.slice(0, 8)}.${ext}"`);
     return reply.send(body);
   });
 
@@ -473,11 +481,12 @@ export async function buildPublicApp(cfg: AppConfig, deps: AppDeps = {}): Promis
 
   // --- Admin Portal (/v1/admin/*) ---
   app.addHook('preHandler', async (req, reply) => {
-    if (!req.url.startsWith('/v1/admin/')) return;
+    const pathname = req.url.split('?')[0] ?? '';
+    if (!pathname.startsWith('/v1/admin/')) return;
     if (
-      req.url === '/v1/admin/session/status' ||
-      req.url === '/v1/admin/auth/login' ||
-      req.url === '/v1/admin/auth/logout'
+      pathname === '/v1/admin/session/status' ||
+      pathname === '/v1/admin/auth/login' ||
+      pathname === '/v1/admin/auth/logout'
     ) {
       return;
     }
@@ -587,27 +596,30 @@ export async function buildPublicApp(cfg: AppConfig, deps: AppDeps = {}): Promis
 
   app.get<{ Params: { jobId: string } }>('/v1/admin/jobs/:jobId/receipt', async (req, reply) => {
     const sess = (req as { adminSession?: { shopId: string } }).adminSession!;
-    const jobs = await deps.jobs!.listShopJobs(sess.shopId);
-    const job = jobs.find((j) => j.id === req.params.jobId);
+    const job = await deps.jobs!.getJobById(sess.shopId, req.params.jobId);
     if (!job) return reply.code(404).send({ error: 'JOB_NOT_FOUND' });
     const q = req.query as { width?: string } | undefined;
     const widthMm: 58 | 80 = q?.width === '80' ? 80 : 58;
-    const raster = await renderThermalReceiptGsV0({
-      shopName: job.shopName,
-      queueCode: job.queueCode,
-      kind: job.kind,
-      totalInr: job.estimatedTotalInr,
-      widthMm,
-      splits: job.paymentSplits.map((s) => ({ method: s.method, amountInr: s.amountInr })),
-      createdAtIso: job.createdAt,
-    });
-    return {
-      widthMm: raster.widthMm,
-      widthPx: raster.widthPx,
-      heightPx: raster.heightPx,
-      bytesPerRow: raster.bytesPerRow,
-      gsV0Base64: raster.gsV0Buffer.toString('base64'),
-    };
+    try {
+      const raster = await renderThermalReceiptGsV0({
+        shopName: job.shopName || 'DocPrint Shop',
+        queueCode: job.queueCode,
+        kind: job.kind,
+        totalInr: job.estimatedTotalInr,
+        widthMm,
+        splits: job.paymentSplits.map((s) => ({ method: s.method, amountInr: s.amountInr })),
+        createdAtIso: job.createdAt,
+      });
+      return {
+        widthMm: raster.widthMm,
+        widthPx: raster.widthPx,
+        heightPx: raster.heightPx,
+        bytesPerRow: raster.bytesPerRow,
+        gsV0Base64: raster.gsV0Buffer.toString('base64'),
+      };
+    } catch {
+      return reply.code(500).send({ error: 'RECEIPT_RENDER_FAILED' });
+    }
   });
 
   app.get('/v1/admin/jobs', async (req) => {
@@ -663,10 +675,11 @@ export async function buildPublicApp(cfg: AppConfig, deps: AppDeps = {}): Promis
   });
 
   app.post<{ Params: { jobId: string } }>('/v1/admin/jobs/:jobId/wipe', async (req, reply) => {
+    if (!deps.objects) return reply.code(503).send({ error: 'STORAGE_NOT_CONFIGURED' });
     const sess = (req as { adminSession?: { shopId: string; adminUserId: string } }).adminSession!;
     const wiped = await deps.jobs!.wipeJob(sess.shopId, req.params.jobId, sess.adminUserId);
     if (!wiped) return reply.code(404).send({ error: 'JOB_NOT_FOUND' });
-    await deps.objects!.deleteKeys(wiped.deletedKeys);
+    await deps.objects.deleteKeys(wiped.deletedKeys);
     return { ok: true, wipedAt: wiped.job.wipedAt, deletedObjectCount: wiped.deletedKeys.length };
   });
 

@@ -136,8 +136,7 @@ export class PostgresJobStore implements JobStore {
     const job = await withTenantTx(this.pool, shop.id, async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${shop.id}:token`]);
       const seqRes = await client.query<{ next: string }>(
-        `SELECT COALESCE(MAX(token_number), 0) + 1 AS next
-         FROM print_orders WHERE shop_id = $1 AND order_date = CURRENT_DATE`,
+        `SELECT COUNT(*) + 1 AS next FROM jobs WHERE shop_id = $1 AND created_at::date = CURRENT_DATE`,
         [shop.id],
       );
       const tokenNum = Number(seqRes.rows[0]?.next ?? 1);
@@ -169,6 +168,8 @@ export class PostgresJobStore implements JobStore {
     return { job, jobToken: plaintext };
   }
 
+  // NOTE: Cross-tenant bootstrap lookup (runs under privileged connection or SECURITY DEFINER RPC
+  // because app.shop_id is unknown until token hash resolves).
   async getJobAuthorized(jobId: string, jobToken: string): Promise<JobRecord | null> {
     const tokenHash = sha256Hex(jobToken);
     const { rows } = await this.pool.query<{
@@ -178,15 +179,18 @@ export class PostgresJobStore implements JobStore {
       queue_code: string;
       job_token_hash: string;
       status: JobStatus;
+      kind: JobKind;
       consent_notice_version: string;
       payment_status: JobRecord['paymentStatus'];
+      payment_splits_json: PaymentSplit[] | null;
       expires_at: string;
       wiped_at: string | null;
       created_at: string;
       estimated_total: string | null;
     }>(
       `SELECT j.id, j.shop_id, s.display_name, j.queue_code, j.job_token_hash, j.status,
-              j.consent_notice_version, j.payment_status, j.expires_at, j.wiped_at, j.created_at,
+              COALESCE((SELECT ji.kind FROM job_items ji WHERE ji.job_id = j.id ORDER BY ji.sort_order, ji.created_at LIMIT 1), 'plain_pdf') AS kind,
+              j.consent_notice_version, j.payment_status, po.payment_splits_json, j.expires_at, j.wiped_at, j.created_at,
               po.estimated_total
        FROM jobs j
        JOIN shops s ON s.id = j.shop_id
@@ -204,10 +208,10 @@ export class PostgresJobStore implements JobStore {
       queueCode: r.queue_code,
       jobTokenHash: r.job_token_hash,
       status: r.status,
-      kind: 'plain_pdf',
+      kind: r.kind,
       consentNoticeVersion: r.consent_notice_version,
       paymentStatus: r.payment_status,
-      paymentSplits: [],
+      paymentSplits: r.payment_splits_json ?? [],
       estimatedTotalInr: Number(r.estimated_total ?? 0),
       expiresAt: r.expires_at,
       wipedAt: r.wiped_at,
@@ -215,13 +219,15 @@ export class PostgresJobStore implements JobStore {
     };
   }
 
-  async listShopJobs(shopId: string): Promise<JobRecord[]> {
+  async getJobById(shopId: string, jobId: string): Promise<JobRecord | null> {
     return withTenantTx(this.pool, shopId, async (client) => {
       const { rows } = await client.query<{
         id: string;
         shop_id: string;
+        display_name: string;
         queue_code: string;
         status: JobStatus;
+        kind: JobKind;
         consent_notice_version: string;
         payment_status: JobRecord['paymentStatus'];
         expires_at: string;
@@ -230,10 +236,60 @@ export class PostgresJobStore implements JobStore {
         estimated_total: string | null;
         payment_splits_json: PaymentSplit[] | null;
       }>(
-        `SELECT j.id, j.shop_id, j.queue_code, j.status, j.consent_notice_version,
-                j.payment_status, j.expires_at, j.wiped_at, j.created_at,
+        `SELECT j.id, j.shop_id, s.display_name, j.queue_code, j.status,
+                COALESCE((SELECT ji.kind FROM job_items ji WHERE ji.job_id = j.id ORDER BY ji.sort_order, ji.created_at LIMIT 1), 'plain_pdf') AS kind,
+                j.consent_notice_version, j.payment_status, j.expires_at, j.wiped_at, j.created_at,
                 po.estimated_total, po.payment_splits_json
          FROM jobs j
+         JOIN shops s ON s.id = j.shop_id
+         LEFT JOIN print_orders po ON po.job_id = j.id
+         WHERE j.shop_id = $1 AND j.id = $2 LIMIT 1`,
+        [shopId, jobId],
+      );
+      const r = rows[0];
+      if (!r) return null;
+      return {
+        id: r.id,
+        shopId: r.shop_id,
+        shopName: r.display_name,
+        queueCode: r.queue_code,
+        jobTokenHash: '',
+        status: r.status,
+        kind: r.kind,
+        consentNoticeVersion: r.consent_notice_version,
+        paymentStatus: r.payment_status,
+        paymentSplits: r.payment_splits_json ?? [],
+        estimatedTotalInr: Number(r.estimated_total ?? 0),
+        expiresAt: r.expires_at,
+        wipedAt: r.wiped_at,
+        createdAt: r.created_at,
+      };
+    });
+  }
+
+  async listShopJobs(shopId: string): Promise<JobRecord[]> {
+    return withTenantTx(this.pool, shopId, async (client) => {
+      const { rows } = await client.query<{
+        id: string;
+        shop_id: string;
+        display_name: string;
+        queue_code: string;
+        status: JobStatus;
+        kind: JobKind;
+        consent_notice_version: string;
+        payment_status: JobRecord['paymentStatus'];
+        expires_at: string;
+        wiped_at: string | null;
+        created_at: string;
+        estimated_total: string | null;
+        payment_splits_json: PaymentSplit[] | null;
+      }>(
+        `SELECT j.id, j.shop_id, s.display_name, j.queue_code, j.status,
+                COALESCE((SELECT ji.kind FROM job_items ji WHERE ji.job_id = j.id ORDER BY ji.sort_order, ji.created_at LIMIT 1), 'plain_pdf') AS kind,
+                j.consent_notice_version, j.payment_status, j.expires_at, j.wiped_at, j.created_at,
+                po.estimated_total, po.payment_splits_json
+         FROM jobs j
+         JOIN shops s ON s.id = j.shop_id
          LEFT JOIN print_orders po ON po.job_id = j.id
          WHERE j.shop_id = $1
          ORDER BY j.created_at DESC
@@ -243,11 +299,11 @@ export class PostgresJobStore implements JobStore {
       return rows.map((r) => ({
         id: r.id,
         shopId: r.shop_id,
-        shopName: '',
+        shopName: r.display_name,
         queueCode: r.queue_code,
         jobTokenHash: '',
         status: r.status,
-        kind: 'plain_pdf',
+        kind: r.kind,
         consentNoticeVersion: r.consent_notice_version,
         paymentStatus: r.payment_status,
         paymentSplits: r.payment_splits_json ?? [],
@@ -361,6 +417,42 @@ export class PostgresJobStore implements JobStore {
       );
       return { ...input, id: rows[0]!.id, deletedAt: null };
     });
+  }
+
+  async getArtifactById(artifactId: string): Promise<ArtifactRecord | null> {
+    const { rows } = await this.pool.query<{
+      id: string;
+      job_id: string;
+      item_id: string;
+      shop_id: string;
+      variant: ArtifactRecord['variant'];
+      storage_key: string;
+      mime_type: string;
+      width_px: number | null;
+      height_px: number | null;
+      byte_size: string;
+      sha256: string;
+    }>(
+      `SELECT id, job_id, item_id, shop_id, variant, storage_key, mime_type, width_px, height_px, byte_size, sha256
+       FROM job_artifacts WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+      [artifactId],
+    );
+    const r = rows[0];
+    if (!r) return null;
+    return {
+      id: r.id,
+      jobId: r.job_id,
+      itemId: r.item_id,
+      shopId: r.shop_id,
+      variant: r.variant,
+      storageKey: r.storage_key,
+      mimeType: r.mime_type,
+      widthPx: r.width_px ?? 0,
+      heightPx: r.height_px ?? 0,
+      byteSize: Number(r.byte_size),
+      sha256: r.sha256,
+      deletedAt: null,
+    };
   }
 
   async getLatestArtifact(jobId: string, variant: ArtifactRecord['variant']): Promise<ArtifactRecord | null> {
@@ -488,18 +580,20 @@ export class PostgresJobStore implements JobStore {
   }
 
   async recordPaymentSplits(shopId: string, jobId: string, splits: PaymentSplit[]): Promise<JobRecord | null> {
-    await withTenantTx(this.pool, shopId, async (client) => {
+    const found = await withTenantTx(this.pool, shopId, async (client) => {
       const ord = await client.query<{ estimated_total: string }>(
         'UPDATE print_orders SET payment_splits_json = $3::jsonb WHERE shop_id = $1 AND job_id = $2 RETURNING estimated_total',
         [shopId, jobId, JSON.stringify(splits)],
       );
+      if (ord.rowCount === 0) return false;
       const total = Number(ord.rows[0]?.estimated_total ?? 0);
       const paid = splits.reduce((sum, s) => sum + s.amountInr, 0);
       const status = paid <= 0 ? 'unpaid' : paid + 0.01 >= total ? 'paid' : 'partial';
       await client.query('UPDATE jobs SET payment_status = $3 WHERE shop_id = $1 AND id = $2', [shopId, jobId, status]);
+      return true;
     });
-    const list = await this.listShopJobs(shopId);
-    return list.find((j) => j.id === jobId) ?? null;
+    if (!found) return null;
+    return this.getJobById(shopId, jobId);
   }
 
   async wipeJob(shopId: string, jobId: string, actorId: string): Promise<{ deletedKeys: string[]; job: JobRecord } | null> {
@@ -631,6 +725,10 @@ export class PostgresJobStore implements JobStore {
     if (needsOwner && actorRole !== 'owner') return { ok: false, error: 'OWNER_REQUIRED' };
     await withTenantTx(this.pool, shopId, async (client) => {
       await client.query(
+        'INSERT INTO shop_ai_settings (shop_id) VALUES ($1) ON CONFLICT (shop_id) DO NOTHING',
+        [shopId],
+      );
+      await client.query(
         `UPDATE shop_ai_settings
          SET mode = COALESCE($2, mode),
              paused = COALESCE($3, paused),
@@ -654,7 +752,14 @@ export class PostgresJobStore implements JobStore {
   }
 
   async reserveAiBudget(shopId: string, estimatedCostUsd: number): Promise<BudgetReservationResult> {
-    return withTenantTx(this.pool, shopId, async (client) => {
+    const s = await this.getAiSettings(shopId);
+    if (s.paused) {
+      return { allowed: false, reason: 'AI_PAUSED_BY_KILL_SWITCH', spentUsd: s.dailySpentUsd, budgetUsd: s.dailyBudgetUsd, alertLevel: 'none' };
+    }
+    if (s.mode === 'OFF') {
+      return { allowed: false, reason: 'AI_MODE_OFF', spentUsd: s.dailySpentUsd, budgetUsd: s.dailyBudgetUsd, alertLevel: 'none' };
+    }
+    const res = await withTenantTx(this.pool, shopId, async (client) => {
       const { rows } = await client.query<{ daily_spent_usd: string; daily_budget_usd: string }>(
         `UPDATE shop_ai_settings
          SET daily_spent_usd = CASE WHEN budget_reset_date = CURRENT_DATE THEN daily_spent_usd ELSE 0 END + $2,
@@ -665,19 +770,25 @@ export class PostgresJobStore implements JobStore {
          RETURNING daily_spent_usd, daily_budget_usd`,
         [shopId, estimatedCostUsd],
       );
-      if (rows.length === 0) {
-        return { allowed: false, reason: 'DAILY_BUDGET_EXCEEDED', spentUsd: 0, budgetUsd: 0, alertLevel: '100pct' };
-      }
-      const spent = Number(rows[0]!.daily_spent_usd);
-      const budget = Number(rows[0]!.daily_budget_usd);
-      const ratio = budget > 0 ? spent / budget : 1;
-      return {
-        allowed: true,
-        spentUsd: spent,
-        budgetUsd: budget,
-        alertLevel: ratio >= 1 ? '100pct' : ratio >= 0.8 ? '80pct' : 'none',
-      };
+      if (rows.length === 0) return null;
+      return { spent: Number(rows[0]!.daily_spent_usd), budget: Number(rows[0]!.daily_budget_usd) };
     });
+    if (!res) {
+      await this.appendAudit({
+        shopId,
+        actorType: 'system',
+        action: 'budget_blocked',
+        payloadSha256: sha256Hex(`${shopId}:${estimatedCostUsd}:${s.dailyBudgetUsd}`),
+      });
+      return { allowed: false, reason: 'DAILY_BUDGET_EXCEEDED', spentUsd: s.dailySpentUsd, budgetUsd: s.dailyBudgetUsd, alertLevel: '100pct' };
+    }
+    const ratio = res.budget > 0 ? res.spent / res.budget : 1;
+    return {
+      allowed: true,
+      spentUsd: res.spent,
+      budgetUsd: res.budget,
+      alertLevel: ratio >= 1 ? '100pct' : ratio >= 0.8 ? '80pct' : 'none',
+    };
   }
 
   async createProposal(input: {
@@ -829,7 +940,13 @@ export class PostgresJobStore implements JobStore {
       );
       return upd.rowCount ?? 0;
     });
-    if (res === 0) return { ok: false, error: 'PROPOSAL_NOT_FOUND_OR_CONFLICT', statusCode: 409 };
+    if (res === 0) {
+      const exists = await this.listProposals(shopId);
+      if (!exists.some((p) => p.id === proposalId)) {
+        return { ok: false, error: 'PROPOSAL_NOT_FOUND', statusCode: 404 };
+      }
+      return { ok: false, error: 'PROPOSAL_ALREADY_DECIDED_OR_HASH_MISMATCH', statusCode: 409 };
+    }
     const list = await this.listProposals(shopId);
     const proposal = list.find((p) => p.id === proposalId)!;
     await this.appendAudit({
@@ -849,20 +966,30 @@ export class PostgresJobStore implements JobStore {
     ]);
     const shopId = lookup.rows[0]?.shop_id;
     if (!shopId) return { ok: false, statusCode: 404, error: 'PROPOSAL_NOT_FOUND' };
+    const refuse = async (statusCode: 403 | 409, error: string, jobId?: string): Promise<ApplyGateResult> => {
+      await this.appendAudit({
+        shopId,
+        jobId,
+        actorType: 'ai_worker',
+        action: 'refused',
+        payloadSha256: diffSha256,
+      });
+      return { ok: false, statusCode, error };
+    };
     const s = await this.getAiSettings(shopId);
-    if (s.paused) return { ok: false, statusCode: 409, error: 'AI_PAUSED_BY_KILL_SWITCH' };
-    if (s.mode === 'OFF') return { ok: false, statusCode: 403, error: 'AI_MODE_OFF' };
+    if (s.paused) return refuse(409, 'AI_PAUSED_BY_KILL_SWITCH');
+    if (s.mode === 'OFF') return refuse(403, 'AI_MODE_OFF');
     const list = await this.listProposals(shopId);
     const p = list.find((x) => x.id === proposalId);
     if (!p) return { ok: false, statusCode: 404, error: 'PROPOSAL_NOT_FOUND' };
     if ((p.status !== 'approved' && p.status !== 'edited') || !p.approvedBy || !p.decidedAt) {
-      return { ok: false, statusCode: 403, error: 'HUMAN_APPROVAL_REQUIRED' };
+      return refuse(403, 'HUMAN_APPROVAL_REQUIRED', p.jobId);
     }
     if (new Date(p.expiresAt).getTime() <= Date.now()) {
-      return { ok: false, statusCode: 409, error: 'PROPOSAL_EXPIRED' };
+      return refuse(409, 'PROPOSAL_EXPIRED', p.jobId);
     }
     if (p.activeDiffSha256 !== diffSha256) {
-      return { ok: false, statusCode: 409, error: 'DIFF_HASH_MISMATCH' };
+      return refuse(409, 'DIFF_HASH_MISMATCH', p.jobId);
     }
     await withTenantTx(this.pool, shopId, async (client) => {
       await client.query(`UPDATE ai_proposals SET status = 'applied', applied_at = now() WHERE id = $1`, [proposalId]);
@@ -887,15 +1014,47 @@ export class PostgresJobStore implements JobStore {
         `SELECT COUNT(*) AS c FROM ai_proposals WHERE shop_id = $1 AND status = 'pending'`,
         [shopId],
       );
+      const kindRows = await client.query<{ kind: string; c: string }>(
+        `SELECT COALESCE((SELECT ji.kind FROM job_items ji WHERE ji.job_id = j.id ORDER BY ji.sort_order, ji.created_at LIMIT 1), 'plain_pdf') AS kind,
+                COUNT(*) AS c
+         FROM jobs j WHERE j.shop_id = $1 AND j.created_at::date = CURRENT_DATE
+         GROUP BY 1`,
+        [shopId],
+      );
+      const revRows = await client.query<{ method: string; total: string }>(
+        `SELECT elem->>'method' AS method, SUM((elem->>'amountInr')::numeric) AS total
+         FROM print_orders po, jsonb_array_elements(po.payment_splits_json) AS elem
+         WHERE po.shop_id = $1 AND po.order_date = CURRENT_DATE
+         GROUP BY 1`,
+        [shopId],
+      );
+      const hourRows = await client.query<{ hr: string; c: string }>(
+        `SELECT to_char(created_at AT TIME ZONE 'Asia/Kolkata', 'HH24') AS hr, COUNT(*) AS c
+         FROM jobs WHERE shop_id = $1 AND created_at::date = CURRENT_DATE
+         GROUP BY 1`,
+        [shopId],
+      );
+      const revenueByMethod: Record<string, number> = {};
+      let totalRevenueInr = 0;
+      for (const r of revRows.rows) {
+        const val = Math.round(Number(r.total) * 100) / 100;
+        revenueByMethod[r.method] = val;
+        totalRevenueInr += val;
+      }
+      const jobsByKind: Record<string, number> = {};
+      for (const r of kindRows.rows) jobsByKind[r.kind] = Number(r.c);
+      const hourlyHistogram: Record<string, number> = {};
+      for (const r of hourRows.rows) hourlyHistogram[r.hr] = Number(r.c);
+
       return {
         statDate: new Date().toISOString().slice(0, 10),
         totalJobs: Number(jobs.rows[0]?.total ?? 0),
         wipedJobs: Number(jobs.rows[0]?.wiped ?? 0),
         pendingAiProposals: Number(pend.rows[0]?.c ?? 0),
-        totalRevenueInr: 0,
-        revenueByMethod: {},
-        jobsByKind: {},
-        hourlyHistogram: {},
+        totalRevenueInr: Math.round(totalRevenueInr * 100) / 100,
+        revenueByMethod,
+        jobsByKind,
+        hourlyHistogram,
       };
     });
   }
